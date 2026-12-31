@@ -1,67 +1,41 @@
-// Entry for make.fun's daily boost-x bounty.
-//
-// The entry is POSTS.json beside this file: one "posts" array holding
-// up to four X status URLs. This program validates that shape, then
-// copies the file byte-for-byte to MAKEFUN_OUTPUT_DIR (or /output)
-// and reads the copy back to verify it. No network, no dependencies,
-// and running it twice writes exactly the same bytes.
-
+// Boost-x entry validator and copier.
+// Reads POSTS.json next to this file, checks its four X links,
+// then writes the identical bytes into the output directory.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const STATUS_PATH = /^\/[A-Za-z0-9_]+\/status\/(\d+)$/;
+const folder = dirname(fileURLToPath(import.meta.url));
+const inputPath = join(folder, "POSTS.json");
+const raw = readFileSync(inputPath);
+const parsed = JSON.parse(raw.toString("utf8")) as { posts?: unknown };
 
-function fail(message: string): never {
-  throw new Error(`POSTS.json: ${message}`);
+if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+  throw new Error("POSTS.json must contain an object");
+}
+const list = parsed.posts;
+if (!Array.isArray(list) || list.length === 0 || list.length > 4) {
+  throw new Error("posts must be an array with one to four links");
 }
 
-function postId(value: unknown): string {
-  if (typeof value !== "string") fail("every post must be a URL string");
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    fail(`not a URL: ${value}`);
+const seen = new Set<string>();
+for (const entry of list) {
+  if (typeof entry !== "string") throw new Error("each post must be text");
+  const url = new URL(entry);
+  const parts = url.pathname.split("/").filter(Boolean);
+  const validHost = url.hostname === "x.com" || url.hostname === "twitter.com";
+  const validPath = parts.length === 3 && parts[1] === "status" && /^\d+$/.test(parts[2]);
+  if (url.protocol !== "https:" || !validHost || !validPath) {
+    throw new Error(`bad X status link: ${entry}`);
   }
-  if (url.protocol !== "https:") fail(`not an https URL: ${value}`);
-  if (url.hostname !== "x.com" && url.hostname !== "twitter.com") {
-    fail(`not an X URL: ${value}`);
-  }
-  const match = STATUS_PATH.exec(url.pathname);
-  if (!match) fail(`not an X status URL: ${value}`);
-  return match[1];
+  if (seen.has(parts[2])) throw new Error(`repeated post id: ${parts[2]}`);
+  seen.add(parts[2]);
 }
 
-const here = dirname(fileURLToPath(import.meta.url));
-const sourcePath = join(here, "POSTS.json");
-const bytes = readFileSync(sourcePath);
-
-let data: unknown;
-try {
-  data = JSON.parse(bytes.toString("utf8"));
-} catch {
-  fail("not valid JSON");
-}
-if (typeof data !== "object" || data === null || Array.isArray(data)) {
-  fail("top level must be an object");
-}
-const posts = (data as { posts?: unknown }).posts;
-if (!Array.isArray(posts)) fail('"posts" must be an array');
-if (posts.length > 4) fail(`at most 4 posts allowed, got ${posts.length}`);
-
-const ids = new Set<string>();
-for (const post of posts) {
-  const id = postId(post);
-  if (ids.has(id)) fail(`duplicate post id: ${id}`);
-  ids.add(id);
-}
-
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-mkdirSync(outputDir, { recursive: true });
-const outputPath = join(outputDir, "POSTS.json");
-writeFileSync(outputPath, bytes);
-
-if (!readFileSync(outputPath).equals(bytes)) {
-  throw new Error("output copy does not match POSTS.json byte-for-byte");
-}
+const destination = process.env.MAKEFUN_OUTPUT_DIR || "/output";
+mkdirSync(destination, { recursive: true });
+const outputPath = join(destination, "POSTS.json");
+writeFileSync(outputPath, raw);
+const written = readFileSync(outputPath);
+if (!written.equals(raw)) throw new Error("copied POSTS.json differs from source");
+console.log(`boost-x ready: ${list.length} validated posts copied`);
